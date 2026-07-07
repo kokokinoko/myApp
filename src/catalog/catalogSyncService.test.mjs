@@ -452,6 +452,301 @@ test("getLastSyncedAt returns null before any sync has ever succeeded", async ()
   assert.equal(result, null);
 });
 
+// --- Task 2.4: 24h-elapsed gating, manual bypass, failure fallback, ---------
+// --- rate-limit propagation, display-ready getLastSyncedAt, and the --------
+// --- carried-forward concurrency-guard observability improvement. ----------
+
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const TWENTY_FOUR_HOURS_MS = 24 * ONE_HOUR_MS;
+
+/** Directly stamps sync_state.last_synced_at to simulate "X ms ago", bypassing triggerSync. */
+function seedLastSyncedAt(sqliteDb, date) {
+  sqliteDb
+    .prepare(
+      "INSERT INTO sync_state (id, last_synced_at, remote_updated_at) VALUES (1, ?, ?) " +
+        "ON CONFLICT(id) DO UPDATE SET last_synced_at = excluded.last_synced_at",
+    )
+    .run(date.toISOString(), date.toISOString());
+}
+
+test("checkForUpdates: less than 24h since lastSyncedAt reports up-to-date even when remote metadata differs", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justUnder24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS - ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justUnder24h);
+
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: {
+      kind: "ok",
+      value: { downloadUri: "https://data.scryfall.io/all-cards.json", updatedAt: new Date() },
+    },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.checkForUpdates();
+
+  assert.deepEqual(result, { kind: "up-to-date" });
+});
+
+test("checkForUpdates: 24h or more since lastSyncedAt with newer remote metadata reports update-available", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justOver24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS + ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justOver24h);
+
+  const remoteUpdatedAt = new Date();
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: {
+      kind: "ok",
+      value: { downloadUri: "https://data.scryfall.io/all-cards.json", updatedAt: remoteUpdatedAt },
+    },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.checkForUpdates();
+
+  assert.deepEqual(result, { kind: "update-available", remoteUpdatedAt });
+});
+
+test("checkForUpdates: 24h or more elapsed but remote metadata unchanged still reports up-to-date", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justOver24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS + ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justOver24h);
+  // remote_updated_at persisted equal to lastSyncedAt (no server-side change).
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: {
+      kind: "ok",
+      value: { downloadUri: "https://data.scryfall.io/all-cards.json", updatedAt: justOver24h },
+    },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.checkForUpdates();
+
+  assert.deepEqual(result, { kind: "up-to-date" });
+});
+
+test("checkForUpdates: never synced (lastSyncedAt null) reports update-available regardless of elapsed-time gating", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const remoteUpdatedAt = new Date("2026-01-01T00:00:00.000Z");
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: {
+      kind: "ok",
+      value: { downloadUri: "https://data.scryfall.io/all-cards.json", updatedAt: remoteUpdatedAt },
+    },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.checkForUpdates();
+
+  assert.deepEqual(result, { kind: "update-available", remoteUpdatedAt });
+});
+
+test("triggerSync('background'): less than 24h since lastSyncedAt does not run the sync (no network call, no cards/sync_state change)", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justUnder24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS - ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justUnder24h);
+
+  let fetchBulkDataMetadataCalls = 0;
+  let streamAllCardsCalls = 0;
+  const scryfallClient = {
+    async fetchBulkDataMetadata() {
+      fetchBulkDataMetadataCalls += 1;
+      return {
+        kind: "ok",
+        value: { downloadUri: "https://data.scryfall.io/all-cards.json", updatedAt: new Date() },
+      };
+    },
+    async *streamAllCards() {
+      streamAllCardsCalls += 1;
+    },
+  };
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("background");
+
+  assert.equal(result.kind, "success");
+  assert.equal(result.syncedCount, 0, "no rows should be synced when the 24h gate blocks the run");
+  assert.equal(fetchBulkDataMetadataCalls, 0, "background sync must not call the network before 24h has elapsed");
+  assert.equal(streamAllCardsCalls, 0);
+
+  const lastSyncedAt = await service.getLastSyncedAt();
+  assert.equal(lastSyncedAt.toISOString(), justUnder24h.toISOString(), "sync_state must be unchanged when the gate blocks the run");
+});
+
+test("triggerSync('background'): 24h or more since lastSyncedAt runs the sync normally", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justOver24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS + ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justOver24h);
+
+  const scryfallClient = fakeScryfallClient([rawSingleFaced({ id: "bg-card-1" })]);
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("background");
+
+  assert.equal(result.kind, "success");
+  assert.equal(result.syncedCount, 1, "sync should actually run once 24h has elapsed");
+  const stored = await cardRepository.getById("bg-card-1");
+  assert.ok(stored, "background sync should persist rows once it is allowed to run");
+});
+
+test("triggerSync('background'): never synced before (lastSyncedAt null) runs the sync (elapsed time is unbounded)", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const scryfallClient = fakeScryfallClient([rawSingleFaced({ id: "bg-first-1" })]);
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("background");
+
+  assert.equal(result.kind, "success");
+  assert.equal(result.syncedCount, 1);
+});
+
+test("triggerSync('manual'): always runs regardless of elapsed time, even seconds after the last sync", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justNow = new Date(Date.now() - 5000); // 5 seconds ago, nowhere near 24h
+  seedLastSyncedAt(sqliteDb, justNow);
+
+  const scryfallClient = fakeScryfallClient([rawSingleFaced({ id: "manual-card-1" })]);
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("manual");
+
+  assert.equal(result.kind, "success");
+  assert.equal(result.syncedCount, 1, "manual trigger must bypass the 24h gate");
+  const stored = await cardRepository.getById("manual-card-1");
+  assert.ok(stored, "manual sync should persist rows immediately, bypassing the elapsed-time gate");
+});
+
+test("triggerSync('manual'): on failure, existing cards/sync_state remain unchanged (fail-safe applies to the manual path too)", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justNow = new Date(Date.now() - 5000);
+  seedLastSyncedAt(sqliteDb, justNow);
+  await cardRepository.upsertMany([rawExistingCardPrintingRow()]);
+
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: { kind: "error", error: { kind: "network" } },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("manual");
+
+  assert.equal(result.kind, "error");
+  const stillThere = await cardRepository.getById("existing-1");
+  assert.ok(stillThere, "existing cards must remain unchanged when a manual sync fails");
+  const lastSyncedAt = await service.getLastSyncedAt();
+  assert.equal(lastSyncedAt.toISOString(), justNow.toISOString(), "sync_state.lastSyncedAt must not change on manual-sync failure");
+});
+
+test("triggerSync('background'): on failure (once the 24h gate has been passed), existing cards/sync_state remain unchanged", async () => {
+  const { db, sqliteDb } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const justOver24h = new Date(Date.now() - (TWENTY_FOUR_HOURS_MS + ONE_HOUR_MS));
+  seedLastSyncedAt(sqliteDb, justOver24h);
+  await cardRepository.upsertMany([rawExistingCardPrintingRow()]);
+
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: { kind: "error", error: { kind: "rate-limited", retryAfterSeconds: 45 } },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("background");
+
+  assert.equal(result.kind, "error");
+  const stillThere = await cardRepository.getById("existing-1");
+  assert.ok(stillThere, "existing cards must remain unchanged when a background sync fails after passing the gate");
+  const lastSyncedAt = await service.getLastSyncedAt();
+  assert.equal(lastSyncedAt.toISOString(), justOver24h.toISOString(), "sync_state.lastSyncedAt must not change on background-sync failure");
+});
+
+test("triggerSync: rate-limit rejection propagates retryAfterSeconds through the SyncResult return value itself (not only getSyncStatus)", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const scryfallClient = fakeScryfallClient([], {
+    metadataResult: { kind: "error", error: { kind: "rate-limited", retryAfterSeconds: 30 } },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("manual");
+
+  assert.equal(result.kind, "error");
+  assert.equal(result.error.kind, "rate-limited");
+  assert.equal(result.error.retryAfterSeconds, 30, "the SyncResult returned to the caller must itself carry retryAfterSeconds end-to-end");
+});
+
+test("triggerSync: rate-limit rejection raised mid-stream (not just at metadata fetch) also propagates retryAfterSeconds through SyncResult", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const scryfallClient = fakeScryfallClient([rawSingleFaced({ id: "rl-1" })], {
+    streamError: { kind: "rate-limited", retryAfterSeconds: 90 },
+  });
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const result = await service.triggerSync("manual");
+
+  assert.equal(result.kind, "error");
+  assert.equal(result.error.kind, "rate-limited");
+  assert.equal(result.error.retryAfterSeconds, 90);
+});
+
+test("getLastSyncedAt: returns a proper Date instance with a valid, display-ready timestamp (not an opaque internal format)", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const scryfallClient = fakeScryfallClient([rawSingleFaced({ id: "display-1" })]);
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  await service.triggerSync("initial");
+  const lastSyncedAt = await service.getLastSyncedAt();
+
+  assert.ok(lastSyncedAt instanceof Date, "getLastSyncedAt must resolve to a real Date instance");
+  assert.ok(!Number.isNaN(lastSyncedAt.getTime()), "the Date must be valid (not Invalid Date)");
+  // A UI layer (task 2.5) must be able to call toLocaleString()/toISOString()
+  // directly without any further parsing of an internal/opaque format.
+  assert.equal(typeof lastSyncedAt.toISOString(), "string");
+});
+
+test("triggerSync: when a sync is already in progress, the concurrency guard's ignored-trigger case is now runtime-observable (not silently indistinguishable from a real completed sync)", async () => {
+  const { db } = await freshDb();
+  const cardRepository = createCardRepository(db);
+  const totalRows = 600;
+  const rawRows = Array.from({ length: totalRows }, (_, i) =>
+    rawSingleFaced({ id: `conc-${i}`, oracle_id: `oracle-conc-${i}` }),
+  );
+  const scryfallClient = fakeScryfallClient(rawRows);
+  const service = createCatalogSyncService({ db, cardRepository, scryfallClient });
+
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (...args) => {
+    warnings.push(args.join(" "));
+  };
+
+  try {
+    const firstSync = service.triggerSync("initial");
+    // triggerSync is async and awaits fetchBulkDataMetadata before setting
+    // `syncing = true` is already done synchronously at call time (see
+    // catalogSyncService.ts), so a same-tick second call must observe the
+    // concurrency guard.
+    const secondResult = await service.triggerSync("manual");
+    await firstSync;
+
+    assert.equal(secondResult.kind, "success");
+    assert.equal(secondResult.syncedCount, 0);
+    assert.ok(
+      warnings.some((w) => /already in progress/i.test(w)),
+      `expected a console.warn call disambiguating the ignored concurrent trigger, got: ${JSON.stringify(warnings)}`,
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 function rawExistingCardPrintingRow() {
   return {
     id: "existing-1",

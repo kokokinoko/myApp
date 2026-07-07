@@ -1,24 +1,66 @@
-// CatalogSyncService (task 2.3): orchestrates the master-data sync pipeline
-// per design.md's "Components and Interfaces" > "catalog ドメイン" >
-// "#### CatalogSyncService" and the sequence diagram "カードマスターデータ
-// 初回同期フロー":
+// CatalogSyncService (task 2.3, extended by task 2.4): orchestrates the
+// master-data sync pipeline per design.md's "Components and Interfaces" >
+// "catalog ドメイン" > "#### CatalogSyncService" and the sequence diagram
+// "カードマスターデータ初回同期フロー":
 //
 //   fetchBulkDataMetadata() -> streamAllCards() -> [per row: lang filter
 //   (en/ja only) -> resolve card_faces name/imageUris -> accumulate into a
 //   500-1000 row batch] -> CardRepository.upsertMany(batch) per batch ->
 //   report processedCount -> on success, persist syncState.lastSyncedAt.
 //
-// Scope boundary (per task 2.3 vs 2.4, see catalogSyncTypes.ts and the task
-// brief): `triggerSync`, `getSyncStatus`, and `getLastSyncedAt` are fully
-// implemented here, including persisting `lastSyncedAt` to the `sync_state`
-// table on success (design.md Postconditions: "成功時...syncStateの
-// lastSyncedAtが更新される"). `checkForUpdates()`'s 24-hour auto-check logic,
-// manual-trigger UI wiring, and the read-side `sync_state` checks belong to
-// task 2.4, which builds on the persistence this task establishes; this task
-// provides a minimal, honestly-scoped `checkForUpdates` that only reports
-// whether the remote `all_cards` metadata differs from what's persisted,
-// without owning the 24h-elapsed gating (that's `triggerSync("background")`'s
-// precondition per the Service Interface, and task 2.4's job to wire up).
+// Task 2.4 additions (per design.md's CatalogSyncService Preconditions:
+// "triggerSync("background")はネットワーク接続があり、かつ前回同期から24時間
+// 以上経過している場合のみ実行される", and requirements 6.3/6.4/6.5/6.6/6.7):
+//   - `checkForUpdates()` now gates on 24h-elapsed-since-lastSyncedAt in
+//     addition to the remote-vs-local `updatedAt` comparison already
+//     established in task 2.3: with less than 24h elapsed, it reports
+//     "up-to-date" without even consulting whether the remote differs
+//     (requirement 6.3 only asks to check "前回のマスターデータ取得から24時間
+//     以上経過している場合"). Never-synced (`lastSyncedAt === null`) is
+//     treated as unbounded elapsed time, so it always proceeds to the
+//     remote-diff check.
+//   - `triggerSync("background")`'s network-connectivity half of the
+//     precondition is satisfied implicitly: this service has no network-
+//     connectivity-detection dependency of its own (none exists anywhere in
+//     the codebase as of task 2.4; NetInfo-style detection would be an
+//     app-layer/UI concern for a later task), and attempting the sync
+//     without connectivity already fails cleanly via ScryfallClient's
+//     `{kind:"network"}` error path (requirement 6.5's fail-safe, already
+//     covered). This task adds the other half of the precondition — the
+//     24h-elapsed gate — which IS this service's responsibility since it
+//     owns `sync_state.lastSyncedAt`. When the gate blocks a `"background"`
+//     trigger, no network call is made at all and a synthetic
+//     `{kind:"success", syncedCount:0}` is returned (mirroring the existing
+//     concurrency-guard pattern below) rather than inventing a new
+//     `SyncResult` variant, since design.md's `SyncResult` union is fixed to
+//     success/error.
+//   - `triggerSync("manual")` and `triggerSync("initial")` are unaffected by
+//     the 24h gate (requirement 6.4: manual trigger must always be allowed).
+//   - The failure fallback (requirement 6.5: existing cards/sync_state stay
+//     unchanged on failure) already falls out of `runSync`'s existing
+//     try/catch structure for every mode, including background/manual; task
+//     2.4 adds regression tests confirming this rather than new logic.
+//   - Rate-limit propagation (requirement 6.6): `CatalogSyncError` with
+//     `kind: "rate-limited"` (carrying `retryAfterSeconds`) was already
+//     threaded through `runSync`'s returned `SyncResult` in task 2.3; task
+//     2.4 adds explicit end-to-end tests (metadata-fetch-time and
+//     mid-stream) proving the `retryAfterSeconds` value survives all the way
+//     out through `triggerSync`'s return value, ready for a future UI task
+//     (2.5) to build a "wait and retry" message from.
+//   - `getLastSyncedAt()` (requirement 6.7) already returned a real `Date`
+//     (task 2.3); task 2.4 adds a test confirming it's genuinely
+//     display-ready (a valid `Date`, not an opaque internal format) — no
+//     production code change was needed here.
+//   - Concurrency-guard observability (carried-forward suggestion from task
+//     2.3's review, tasks.md's Implementation Notes): the synthetic
+//     `{kind:"success", syncedCount:0}` returned when a trigger is ignored
+//     because a sync is already in progress previously had no
+//     runtime-observable disambiguation from a genuinely-completed
+//     zero-row sync. Since design.md's `SyncResult`/`SyncStatus` unions are
+//     fixed contracts this task may not unilaterally change, the
+//     improvement is a `console.warn` log at the point of the ignored
+//     trigger — observable by tests/ops tooling without altering any
+//     exported type shape.
 //
 // card_faces resolution rule (research.md "Scryfallバルクデータの種別と
 // カードオブジェクトのスキーマ", confirmed in task 2.2's review as this
@@ -69,6 +111,10 @@ import type { CatalogSyncError } from "../shared/errors";
 // if a later row throws).
 const BATCH_SIZE = 500;
 const SYNC_STATE_SINGLETON_ID = 1;
+
+// Requirements 6.3/6.4: the auto-update-check/background-sync gate fires
+// once at least 24 hours have elapsed since the last successful sync.
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
 /**
  * The subset of ScryfallClient's exports this service depends on (task 2.1).
@@ -205,6 +251,27 @@ export function createCatalogSyncService(
       });
   }
 
+  /** Reads the persisted sync_state row (or null if no row exists yet). */
+  async function readSyncStateRow(): Promise<{ lastSyncedAt: string | null; remoteUpdatedAt: string | null } | null> {
+    const rows = await db
+      .select()
+      .from(syncState)
+      .where(eq(syncState.id, SYNC_STATE_SINGLETON_ID))
+      .limit(1);
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Requirements 6.3/6.4: 24h-elapsed gate used by both `checkForUpdates()`
+   * and `triggerSync("background")`'s precondition. `lastSyncedAt === null`
+   * (never synced) is treated as "elapsed time is unbounded" so callers
+   * proceed rather than being blocked indefinitely.
+   */
+  function hasTwentyFourHoursElapsedSince(lastSyncedAt: Date | null): boolean {
+    if (lastSyncedAt === null) return true;
+    return Date.now() - lastSyncedAt.getTime() >= TWENTY_FOUR_HOURS_MS;
+  }
+
   async function runSync(_mode: SyncMode): Promise<SyncResult> {
     const metadataResult = await scryfallClient.fetchBulkDataMetadata();
     if (metadataResult.kind === "error") {
@@ -268,10 +335,43 @@ export function createCatalogSyncService(
       if (syncing) {
         // Concurrency strategy (design.md State Management): do not run two
         // syncs concurrently; ignore the new trigger rather than queueing it.
+        // Carried-forward observability improvement (tasks.md Implementation
+        // Notes, 2.3): design.md's SyncResult/SyncStatus unions have no
+        // dedicated "ignored, already in progress" variant, so we still
+        // return the same synthetic success result — but we now log it, so
+        // this case is no longer silently indistinguishable at runtime from
+        // a genuinely-completed zero-row sync.
+        console.warn(
+          `[CatalogSyncService] triggerSync("${mode}") ignored: a sync is already in progress`,
+        );
         return status.kind === "error"
           ? { kind: "error", error: status.error }
           : { kind: "success", syncedCount: 0, syncedAt: new Date() };
       }
+
+      if (mode === "background") {
+        // design.md Preconditions: triggerSync("background") only actually
+        // runs once 24h+ has elapsed since the last successful sync
+        // (requirement 6.3). The network-connectivity half of this
+        // precondition is enforced implicitly: without connectivity,
+        // fetchBulkDataMetadata()/streamAllCards() below fail cleanly via
+        // the existing {kind:"network"} error path (requirement 6.5).
+        const syncStateRow = await readSyncStateRow();
+        const lastSyncedAt = syncStateRow?.lastSyncedAt
+          ? new Date(syncStateRow.lastSyncedAt)
+          : null;
+        if (!hasTwentyFourHoursElapsedSince(lastSyncedAt)) {
+          // Do not call the network at all; nothing has changed, so this is
+          // not an error — just a no-op, reported the same way the
+          // concurrency guard reports its no-op (see above).
+          return {
+            kind: "success",
+            syncedCount: 0,
+            syncedAt: lastSyncedAt ?? new Date(),
+          };
+        }
+      }
+
       syncing = true;
       status = { kind: "in-progress", processedCount: 0 };
       try {
@@ -282,20 +382,23 @@ export function createCatalogSyncService(
     },
 
     async checkForUpdates(): Promise<UpdateCheckResult> {
-      // Minimal, honestly-scoped implementation (see header comment): this
-      // task does not own the 24h-elapsed gate (task 2.4's job). It simply
-      // compares the remote all_cards metadata's updated_at against the
-      // persisted remoteUpdatedAt.
+      // Requirement 6.3: only check for a remote update once 24h+ has
+      // elapsed since the last successful sync. `lastSyncedAt === null`
+      // (never synced) is treated as unbounded elapsed time, so the
+      // remote-diff check always runs in that case.
+      const syncStateRow = await readSyncStateRow();
+      const lastSyncedAt = syncStateRow?.lastSyncedAt
+        ? new Date(syncStateRow.lastSyncedAt)
+        : null;
+      if (!hasTwentyFourHoursElapsedSince(lastSyncedAt)) {
+        return { kind: "up-to-date" };
+      }
+
       const metadataResult = await scryfallClient.fetchBulkDataMetadata();
       if (metadataResult.kind === "error") {
         return { kind: "up-to-date" };
       }
-      const rows = await db
-        .select()
-        .from(syncState)
-        .where(eq(syncState.id, SYNC_STATE_SINGLETON_ID))
-        .limit(1);
-      const persisted = rows[0]?.remoteUpdatedAt ?? null;
+      const persisted = syncStateRow?.remoteUpdatedAt ?? null;
       if (persisted === null) {
         return { kind: "update-available", remoteUpdatedAt: metadataResult.value.updatedAt };
       }
@@ -307,12 +410,8 @@ export function createCatalogSyncService(
     },
 
     async getLastSyncedAt(): Promise<Date | null> {
-      const rows = await db
-        .select()
-        .from(syncState)
-        .where(eq(syncState.id, SYNC_STATE_SINGLETON_ID))
-        .limit(1);
-      const lastSyncedAt = rows[0]?.lastSyncedAt ?? null;
+      const syncStateRow = await readSyncStateRow();
+      const lastSyncedAt = syncStateRow?.lastSyncedAt ?? null;
       return lastSyncedAt === null ? null : new Date(lastSyncedAt);
     },
 
