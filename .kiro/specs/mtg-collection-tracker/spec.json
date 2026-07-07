@@ -1,7 +1,7 @@
 {
   "feature_name": "mtg-collection-tracker",
   "created_at": "2026-07-07T07:30:03Z",
-  "updated_at": "2026-07-07T09:51:58Z",
+  "updated_at": "2026-07-07T09:58:36Z",
   "language": "ja",
   "phase": "tasks-generated",
   "approvals": {
@@ -15,8 +15,8 @@
     },
     "tasks": {
       "generated": true,
-      "approved": false
+      "approved": true
     }
   },
-  "ready_for_implementation": false
+  "ready_for_implementation": true
 }

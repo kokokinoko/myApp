@@ -1,7 +1,7 @@
 # Implementation Plan
 
 - [ ] 1. 基盤: プロジェクトセットアップとデータ層
-- [ ] 1.1 Expoプロジェクト初期化とディレクトリ構成
+- [x] 1.1 Expoプロジェクト初期化とディレクトリ構成
   - Expo（管理ワークフロー）でTypeScriptプロジェクトを作成する
   - design.mdのFile Structure Planに沿って `app/`, `src/db/`, `src/catalog/`, `src/collection/`, `src/backup/`, `src/scryfall/`, `src/shared/` のディレクトリを作成する
   - 依存パッケージ（expo-sqlite, drizzle-orm, drizzle-kit, expo-image, expo-file-system, expo-sharing, expo-document-picker, expo-router）を導入する
@@ -148,3 +148,7 @@
   - 観測可能な完了状態: 各障害シナリオでアプリがクラッシュせず、既存データが保持されエラーメッセージが表示されることを確認できる
   - _Requirements: 1.4, 3.3, 6.5, 6.6, 4.4_
   - _Depends: 6.1, 6.2, 6.3_
+
+## Implementation Notes
+- 1.1: `expo-router`の`react-dom: '*'`peer依存（Web向けオプション機能用）が、テンプレート既定の`react`バージョンと衝突するため、`.npmrc`に`legacy-peer-deps=true`を設定して回避。本アプリはモバイル専用でreact-domは未導入のため安全。次回Expo SDKアップグレード時に再検証すること。
+- 1.1で確立した検証コマンド: `npx tsc --noEmit`（型チェック）, `npx expo-doctor`（設定健全性チェック）。テストランナー・lintは未設定（後続タスクで必要に応じて追加）。
