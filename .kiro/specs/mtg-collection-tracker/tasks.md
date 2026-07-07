@@ -19,7 +19,7 @@
   - 観測可能な完了状態: 各Serviceインターフェースがこれらの型をimportして利用できる状態になる
 
 - [ ] 2. カードマスターデータ機能（catalogドメイン）
-- [ ] 2.1 (P) Scryfallクライアントの実装
+- [x] 2.1 (P) Scryfallクライアントの実装
   - Scryfall Bulk Data APIのメタデータ取得（bulk-data一覧から`all_cards`の`download_uri`と`updated_at`を取得）を実装する
   - ストリーミングダウンロードとJSONL行単位の逐次パースを実装する
   - ネットワークエラー・レート制限エラーを共有エラー型にマッピングする
