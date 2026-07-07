@@ -14,7 +14,7 @@
   - `drizzle-kit generate`によるマイグレーションファイル生成とMetro/Babel設定（`.sql`インポート対応）を行う
   - 観測可能な完了状態: アプリ起動時にマイグレーションが適用され、3テーブルに対してクエリが実行できる
 
-- [ ] 1.3 共有エラー型の定義
+- [x] 1.3 共有エラー型の定義
   - `NetworkError`, `RateLimitError`, `ParseError`, `ValidationError`, `IOError`等の判別可能なUnion型を`src/shared/errors.ts`に定義する
   - 観測可能な完了状態: 各Serviceインターフェースがこれらの型をimportして利用できる状態になる
 
