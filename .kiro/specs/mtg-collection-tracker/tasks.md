@@ -36,7 +36,7 @@
   - _Boundary: CardRepository_
   - _Depends: 1.2_
 
-- [ ] 2.3 マスターデータ同期オーケストレーションの実装
+- [x] 2.3 マスターデータ同期オーケストレーションの実装
   - ScryfallClientからのストリーミング行を`lang`(en/ja)でフィルタし、500〜1000件単位で`CardRepository.upsertMany`へバッチ投入するパイプラインを実装する
   - 初回起動時の全件取得と進捗通知（`processedCount`）を実装する
   - 観測可能な完了状態: 初回同期実行後、`cards`テーブルにen/jaの行のみが投入されている状態を統合テストで確認できる
@@ -151,6 +151,8 @@
   - _Depends: 6.1, 6.2, 6.3_
 
 ## Implementation Notes
+- 2.3: `checkForUpdates()`は2.3では`remoteUpdatedAt`の単純比較のみを実装（正直なスタブ）。24時間経過判定のゲーティングはタスク2.4で追加すること（要件6.3, 6.4はタスク2.3の対象外で2.4の対象）。
+- 2.3: 並行同期防止のガードは、design.mdの`SyncResult`型に「実行中のためスキップ」を表す専用バリアントが無いため、`{kind:"success", syncedCount:0}`を返す（合成結果）。ランタイムで区別する手段が現状ないため、2.4/2.5でUIがこの戻り値をユーザー向け完了通知として扱う前に、ログ等で区別可能にすることを検討すること。
 - 2.2: 両面カード(`card_faces`)のname/image_uris解決ロジックはCardRepositoryではなくCatalogSyncService(2.3)側の責務（design.mdのCardRepository Implementation Notesに明記）。2.3実装時はここで解決済みの平坦な`name`/`imageUris`を`CardRepository.upsertMany`に渡すこと。
 - 2.2: `node --test`でsrc配下のTypeScriptファイル間の実行時import解決には`src/catalog/registerTsResolveHook.mjs`（相対specifierへの`.ts`拡張子解決フック）が必要。型のみimportのモジュール（2.1のscryfallClient等）では不要だが、実行時import（Drizzleスキーマ等）を含むモジュールのテストでは`node --import ./src/catalog/registerTsResolveHook.mjs --test <file>`の形で利用する。
 - 2.2: CardRepositoryのテストは`drizzle-orm/sqlite-proxy`(node:sqlite裏付け)を使用し、本番の`expo-sqlite`ドライバ(`src/db/client.ts`)には手を加えず、DBインスタンスを注入可能な設計とすることでテスト容易性を確保。
