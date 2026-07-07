@@ -28,7 +28,7 @@
   - _Boundary: ScryfallClient_
   - _Depends: 1.3_
 
-- [ ] 2.2 (P) カードマスターデータのリポジトリ実装
+- [x] 2.2 (P) カードマスターデータのリポジトリ実装
   - `cards`テーブルへの`search(nameContains)`, `getById(id)`, `upsertMany(rows)`を実装する
   - 両面カード(`card_faces`)の表示用name/image_urisを解決するロジックを実装する（先頭面を採用）
   - 観測可能な完了状態: 単体テストで、通常カードと両面カードの両方について正しいname/imageが解決されることを確認できる
@@ -151,6 +151,9 @@
   - _Depends: 6.1, 6.2, 6.3_
 
 ## Implementation Notes
+- 2.2: 両面カード(`card_faces`)のname/image_uris解決ロジックはCardRepositoryではなくCatalogSyncService(2.3)側の責務（design.mdのCardRepository Implementation Notesに明記）。2.3実装時はここで解決済みの平坦な`name`/`imageUris`を`CardRepository.upsertMany`に渡すこと。
+- 2.2: `node --test`でsrc配下のTypeScriptファイル間の実行時import解決には`src/catalog/registerTsResolveHook.mjs`（相対specifierへの`.ts`拡張子解決フック）が必要。型のみimportのモジュール（2.1のscryfallClient等）では不要だが、実行時import（Drizzleスキーマ等）を含むモジュールのテストでは`node --import ./src/catalog/registerTsResolveHook.mjs --test <file>`の形で利用する。
+- 2.2: CardRepositoryのテストは`drizzle-orm/sqlite-proxy`(node:sqlite裏付け)を使用し、本番の`expo-sqlite`ドライバ(`src/db/client.ts`)には手を加えず、DBインスタンスを注入可能な設計とすることでテスト容易性を確保。
 - 1.2: research.mdはDrizzleのExpoアダプタを`@rc`/`@next`タグ配布とリスク視していたが、実際にインストールされた`drizzle-orm@0.45.2`は安定版であり`expo-sqlite/migrator`のuseMigrationsが正しく動作することを確認済み（懸念解消）。
 - 1.2: `app/_layout.tsx`への`useDatabaseMigrations()`配線は意図的にタスク2.5へ委譲（境界の都合上）。2.5のタスク詳細に明記済み。
 - 1.1: `expo-router`の`react-dom: '*'`peer依存（Web向けオプション機能用）が、テンプレート既定の`react`バージョンと衝突するため、`.npmrc`に`legacy-peer-deps=true`を設定して回避。本アプリはモバイル専用でreact-domは未導入のため安全。次回Expo SDKアップグレード時に再検証すること。
