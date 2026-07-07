@@ -28,7 +28,9 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "db:generate": "drizzle-kit generate --config=drizzle.config.ts",
+    "db:verify": "node --test src/db/verifyMigrations.mjs"
   },
   "private": true
 }

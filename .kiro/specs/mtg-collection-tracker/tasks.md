@@ -7,7 +7,7 @@
   - 依存パッケージ（expo-sqlite, drizzle-orm, drizzle-kit, expo-image, expo-file-system, expo-sharing, expo-document-picker, expo-router）を導入する
   - 観測可能な完了状態: `npx expo start` でアプリが起動し、空のホーム画面が表示される
 
-- [ ] 1.2 Drizzleスキーマ定義とSQLite接続基盤
+- [x] 1.2 Drizzleスキーマ定義とSQLite接続基盤
   - `cards`, `collection_entries`, `sync_state` の3テーブルをDrizzleスキーマとして定義する（design.md Physical Data Model準拠）
   - `collection_entries`に`(card_id, finish)`のユニークインデックスを設定する
   - `openDatabaseSync({ enableChangeListener: true })` + `drizzle()` + `useMigrations`による起動時マイグレーション適用を実装する
@@ -52,13 +52,14 @@
   - _Depends: 2.3_
 
 - [ ] 2.5 カード検索・詳細閲覧UIの実装
+  - `app/_layout.tsx`で`useDatabaseMigrations()`（1.2で実装済み）を呼び出し、マイグレーション完了までレンダリングをゲーティングする
   - カード名検索画面（英語名・日本語名対応）と検索結果一覧を実装する（`card/[id].tsx`の閲覧部分を含む）
   - カード詳細画面（画像、レアリティ、セット、言語、Foil/非Foil区分の表示）を実装する
   - カード画像表示箇所にアーティスト名を常に併記する
   - 初回同期未完了時は検索機能を無効化し取得中である旨を表示する
-  - 観測可能な完了状態: ネットワーク接続の有無に関わらず、ローカルDBへの同期済みデータに対して同一の検索結果が得られることをE2Eで確認できる
+  - 観測可能な完了状態: アプリ起動時にマイグレーションが適用されてからUIが描画され、ネットワーク接続の有無に関わらず、ローカルDBへの同期済みデータに対して同一の検索結果が得られることをE2Eで確認できる
   - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 5.2, 6.2_
-  - _Boundary: CardSearchScreen, CardDetailScreen_
+  - _Boundary: CardSearchScreen, CardDetailScreen, app/_layout.tsx（マイグレーション配線）_
   - _Depends: 2.4_
 
 - [ ] 3. 所持コレクション管理機能（collectionドメイン）
@@ -150,5 +151,7 @@
   - _Depends: 6.1, 6.2, 6.3_
 
 ## Implementation Notes
+- 1.2: research.mdはDrizzleのExpoアダプタを`@rc`/`@next`タグ配布とリスク視していたが、実際にインストールされた`drizzle-orm@0.45.2`は安定版であり`expo-sqlite/migrator`のuseMigrationsが正しく動作することを確認済み（懸念解消）。
+- 1.2: `app/_layout.tsx`への`useDatabaseMigrations()`配線は意図的にタスク2.5へ委譲（境界の都合上）。2.5のタスク詳細に明記済み。
 - 1.1: `expo-router`の`react-dom: '*'`peer依存（Web向けオプション機能用）が、テンプレート既定の`react`バージョンと衝突するため、`.npmrc`に`legacy-peer-deps=true`を設定して回避。本アプリはモバイル専用でreact-domは未導入のため安全。次回Expo SDKアップグレード時に再検証すること。
 - 1.1で確立した検証コマンド: `npx tsc --noEmit`（型チェック）, `npx expo-doctor`（設定健全性チェック）。テストランナー・lintは未設定（後続タスクで必要に応じて追加）。
