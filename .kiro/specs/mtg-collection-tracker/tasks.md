@@ -51,7 +51,7 @@
   - _Requirements: 6.3, 6.4, 6.5, 6.6, 6.7_
   - _Depends: 2.3_
 
-- [ ] 2.5 カード検索・詳細閲覧UIの実装
+- [x] 2.5 カード検索・詳細閲覧UIの実装
   - `app/_layout.tsx`で`useDatabaseMigrations()`（1.2で実装済み）を呼び出し、マイグレーション完了までレンダリングをゲーティングする
   - カード名検索画面（英語名・日本語名対応）と検索結果一覧を実装する（`card/[id].tsx`の閲覧部分を含む）
   - カード詳細画面（画像、レアリティ、セット、言語、Foil/非Foil区分の表示）を実装する
@@ -151,6 +151,10 @@
   - _Depends: 6.1, 6.2, 6.3_
 
 ## Implementation Notes
+- 2.5: UIテスト基盤として`jest-expo` + `@testing-library/react-native`を採用（`npm test`）。`src/`配下の`node --test`系コマンドとは完全に分離（`jest.config.js`の`testPathIgnorePatterns`で`src/`を除外）。後続のUIタスク（3.3, 3.4, 4.3, 5）はこの構成を踏襲すること。`jest`/`@types/jest`はjest-expoが要求するバージョン（`~29.7.0` / `29.5.14`）に固定が必要（最新版を入れるとexpo-doctorが互換性エラーを出す）。
+- 2.5: design.mdのアーキテクチャ図にある「CardSearchService」はComponents and InterfacesセクションにもFile Structure Planにも実体がない軽微な仕様ギャップ。画面は`app/_catalogContext.tsx`経由で`CardRepository`を直接呼び出す方式で解決（新規service層は作らない）。レビューでも妥当と判断されたが、design.mdの整合性のため将来的に一文追記してもよい。
+- 2.5: **実バグを発見・修正**: `babel.config.js`（タスク1.2で作成）に`babel-plugin-inline-import`が設定されておらず、Metroが`.sql`マイグレーションファイルをJavaScriptとしてパースしようとしてバンドル時に失敗していた。タスク1.2の検証は`node --test`のみで実際のMetro/Expoバンドルを一度も通していなかったため見逃されていた。`babel-plugin-inline-import`を追加し`plugins: [['inline-import', { extensions: ['.sql'] }]]`を設定して解決。**教訓**: `app/`配下の実装を伴うタスクでは、`tsc`/`jest`だけでなく実際に`npx expo start`でMetroバンドルが起動することを都度確認すること。
+- 2.5: カード画像表示には必ず`expo-image`（`cachePolicy="disk"`）を使用すること。`react-native`の`Image`を使うとdesign.mdの既知のメモリ増大対策（research.md参照）が無効になる（レビューで検出・修正済み）。`resizeMode`ではなく`contentFit`プロパティを使う点に注意。
 - 2.3: `checkForUpdates()`は2.3では`remoteUpdatedAt`の単純比較のみを実装（正直なスタブ）。24時間経過判定のゲーティングはタスク2.4で追加すること（要件6.3, 6.4はタスク2.3の対象外で2.4の対象）。
 - 2.3: 並行同期防止のガードは、design.mdの`SyncResult`型に「実行中のためスキップ」を表す専用バリアントが無いため、`{kind:"success", syncedCount:0}`を返す（合成結果）。ランタイムで区別する手段が現状ないため、2.4/2.5でUIがこの戻り値をユーザー向け完了通知として扱う前に、ログ等で区別可能にすることを検討すること。
 - 2.2: 両面カード(`card_faces`)のname/image_uris解決ロジックはCardRepositoryではなくCatalogSyncService(2.3)側の責務（design.mdのCardRepository Implementation Notesに明記）。2.3実装時はここで解決済みの平坦な`name`/`imageUris`を`CardRepository.upsertMany`に渡すこと。
