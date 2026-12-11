@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node --import ./src/catalog/registerTsResolveHook.mjs --test src/catalog/catalogSyncService.test.mjs)"
+    ]
+  }
+}
